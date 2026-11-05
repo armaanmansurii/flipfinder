@@ -92,3 +92,50 @@ sqlite3 data/flipfinder.db "SELECT query, status, end_reason, COUNT(*) FROM list
    ```
 3. Run all cells. With `SAMPLE = 400_000` it takes a few minutes on an M-series Mac.
    Set `SAMPLE = None` for the full dataset once everything works.
+
+---
+
+# Demand model v0 (Avito)
+
+Predicts how likely a listing is to sell, which is the second half of Flip Finder after price. It's trained on the
+public **Avito Demand Prediction Challenge** data: about 1.5M Russian classified ads from March 2017.
+
+- **Target:** `deal_probability`, Avito's own 0–1 estimate that an ad led to a deal. It's a probability, not a sold
+  or not-sold label, and 65% of ads are exactly 0.
+- **Metrics:** RMSE (the competition metric), plus AUC for "any deal vs none" (`deal_probability > 0`).
+- **Features:**
+  - Character n-gram TF-IDF on titles, which handles Russian word endings, and word TF-IDF on descriptions.
+  - Price and log price, and **price relative to the market median** for the same category + `param_1`.
+  - Text lengths, has-image flag, `item_seq_number`, day of week, and one-hot categoricals.
+- **Models:** Ridge, then LightGBM (cross-entropy objective) using Ridge's out-of-fold prediction as a feature.
+  Early stopping and blend weight are chosen on validation.
+- **Split:** 80/10/10, made on the full file before sampling, so the test rows are fixed. The test set is only
+  scored when `SAMPLE = None`.
+
+## Run it
+1. Download `train.csv.zip` from https://www.kaggle.com/c/avito-demand-prediction/data (accept the competition
+   rules first) and put it in `data/avito/`.
+2. Run `demand_model_v0.ipynb` with the `.venv` from above. Progress and memory go to `models/demand_v0.log`.
+3. Outputs: `models/demand_v0.joblib` and `models/demand_v0_results.csv`.
+
+## Results so far (300K sample, validation only)
+| Model | RMSE | AUC (any deal) |
+|---|---:|---:|
+| Global mean | 0.2593 | 0.500 |
+| Category + parent + user type mean | 0.2406 | 0.737 |
+| Ridge | 0.2291 | 0.751 |
+| **LightGBM** | **0.2231** | **0.779** |
+
+Blending didn't help, so LightGBM is the final model. Predictions are well calibrated on validation. The sample
+run took 6–33 minutes, depending on how loaded the Mac was.
+
+**Price vs demand:** holding everything else fixed, the model predicts phones at about 27% deal probability when
+priced at 0.3x the market median, 19% at market and 13% at 3x. That's the "cheaper sells more likely" curve the app
+can show. It's a model what-if learned from correlations, not a controlled experiment.
+
+**Limits:**
+- **Old data:** these are 2017 Russian classified ads, not eBay, so use it to build and test the pipeline.
+- **Random split:** the same sellers can appear in train and test, so scores may be a little optimistic for new
+  sellers.
+- **Unvalidated price signal:** the price-relative-to-market signal is only as good as the category + `param_1`
+  medians.
