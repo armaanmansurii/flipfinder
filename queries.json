@@ -1,0 +1,10 @@
+[
+  {"name": "iphone_13",        "q": "iPhone 13",              "min_price": 120, "max_price": 900},
+  {"name": "iphone_14",        "q": "iPhone 14",              "min_price": 180, "max_price": 1100},
+  {"name": "iphone_15",        "q": "iPhone 15",              "min_price": 250, "max_price": 1300},
+  {"name": "airpods_pro",      "q": "AirPods Pro",            "min_price": 40,  "max_price": 300},
+  {"name": "ps5_console",      "q": "PS5 console",            "min_price": 150, "max_price": 700},
+  {"name": "switch_oled",      "q": "Nintendo Switch OLED",   "min_price": 120, "max_price": 450},
+  {"name": "ipad_air",         "q": "iPad Air",               "min_price": 100, "max_price": 900},
+  {"name": "macbook_air_m1",   "q": "MacBook Air M1",         "min_price": 250, "max_price": 1200}
+]
