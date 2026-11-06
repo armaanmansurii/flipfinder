@@ -1,9 +1,25 @@
-# Flip Finder — data collector
+# Flip Finder
 
-Snapshots used eBay listings (iPhones, AirPods, PS5, Switch, iPad, MacBook) every few hours into
-a SQLite database. Over time you get, for every listing: its features, its price history, and
-**how long it stayed on the market**. That's your training data for the price model and the
-time-to-sell (survival) model.
+Helps people flip **used goods of any kind** (clothing, home goods, toys, collectibles, electronics and more) by
+predicting what an item sells for and how likely it is to sell.
+
+| Part | Status |
+|---|---|
+| Price model v1 (Mercari) | Trained on the full data, with test results below |
+| Demand model v0 (Avito) | Runs on a 300K sample, full run pending |
+| eBay data collector | **On hold:** eBay rejected the developer account, so the scheduled job is stopped |
+| Real sold-outcome data | Needed for any "this will sell" claim; see *Next data* at the bottom |
+
+---
+
+# eBay data collector (on hold)
+
+Snapshots used eBay listings every few hours into a SQLite database. Over time you get, for every listing: its
+features, its price history, and **how long it stayed on the market**. That's training data for the price model and
+the time-to-sell (survival) model.
+
+`queries.json` still holds the original electronics-only searches (iPhones, AirPods, PS5, Switch, iPad, MacBook). If
+eBay access comes back, widen them to the categories Flip Finder covers.
 
 ## 1. Get eBay API keys (≈15 min)
 
@@ -90,8 +106,54 @@ sqlite3 data/flipfinder.db "SELECT query, status, end_reason, COUNT(*) FROM list
    pip install -r requirements-ml.txt
    jupyter notebook price_model_v0.ipynb
    ```
-3. Run all cells. With `SAMPLE = 400_000` it takes a few minutes on an M-series Mac.
-   Set `SAMPLE = None` for the full dataset once everything works.
+3. Run all cells. With `SAMPLE = 400_000` it took about 3 hours 20 minutes on an M-series Mac, almost all of it LightGBM.
+   v1 below is much faster.
+
+---
+
+# Price model v1 (Mercari, full data)
+
+`price_model_v1_full.ipynb` trains on all ~1.4M Mercari listings except v0's validation and test rows, so the scores
+compare directly with v0.
+
+- **Features (`price_features.py`):** v0's TF-IDF and one-hot, plus:
+  - Ridge's out-of-fold prediction as a feature.
+  - Brand and category price statistics (out-of-fold).
+  - Accessory, parts and damage flags.
+  - Electronics specs (storage, generation).
+  - Luxury and gold flags.
+- **Speed:** keeping the top 20,000 text columns makes LightGBM run in about 50 minutes on 1.4M rows. v0 took over
+  3 hours on 320K.
+- **Prediction intervals:** 10% and 90% quantile models, calibrated on half of validation.
+
+| Test set (40,000 listings, scored once) | RMSLE | MAE | Median % error |
+|---|---:|---:|---:|
+| Comps baseline (category + brand + condition median) | 0.5688 | $12.19 | 33.3% |
+| v0 ensemble | 0.4465 | $10.03 | 27.6% |
+| **v1** | **0.4109** | **$9.03** | **24.9%** |
+
+The true price fell inside the predicted 10–90% range for **80.2%** of test listings, against an 80% target. For
+items predicted above $250, true prices land above the range more often than below it.
+
+**Scripts:**
+- `price_model_v1_test.py`: the one-time test score. Don't use it to tune anything.
+- `price_model_v1_eval.py`: validation results by category, subcategory and price band.
+- `price_model_v1_compare.py`: tries feature groups one at a time, including `GENERAL_COLS` (size, tags, materials,
+  condition words, bundles). On a 400K sample they didn't help: validation RMSLE 0.4452 without them and 0.4451
+  with them. The TF-IDF text features already pick up words like "NWT" and "size". The saved model doesn't use them.
+
+**Where v1 is weakest (validation, all goods):**
+- **Categories:** Vintage & Collectibles (RMSLE 0.53) and Other (0.50) do worst. Women's and men's clothing do best
+  (0.39).
+- **Subcategories:** handbags, video games, toys and jewelry are the hardest (about 0.48).
+- **Cheap items:** items listed under $10 are predicted at a median of 1.34x their asking price, and 13% at double or
+  more. It's worst in Vintage & Collectibles and Home. Part of this comes from grouping by actual price, but their
+  median error, 35%, is still higher than for $10–25 items, at 21%.
+
+**Limits:**
+- **Old prices:** Mercari's data is from about 2018, and its prices are asking prices, not sale prices.
+- **Expensive items:** the model still misses most items over $100.
+- **Cheap items:** error is high for items under $10, about a quarter of listings, relative to their price.
 
 ---
 
@@ -139,3 +201,18 @@ can show. It's a model what-if learned from correlations, not a controlled exper
   sellers.
 - **Unvalidated price signal:** the price-relative-to-market signal is only as good as the category + `param_1`
   medians.
+
+---
+
+# Next data
+
+Mercari and Avito are good for building the pipeline, but neither records real sales: Mercari has asking prices,
+and Avito's `deal_probability` is Avito's own estimate. A claim like "items we rate 'likely to sell' sold 85% of the
+time" needs real outcomes.
+
+- **Best:** log your own flips, or partner with flippers. Record item, category, brand, condition, listed price,
+  final price, date listed, date sold, and whether it sold.
+- **eBay:** appeal or reapply for API access. It's still the best match for used goods.
+- **Etsy:** not usable as is. Its API terms bar using API data for analytics or machine learning without Etsy's
+  written authorization.
+- **Avoid:** scraping marketplaces whose terms forbid it, like Facebook Marketplace and Poshmark.

@@ -1,24 +1,34 @@
 """Which feature groups earn their place? Same model, one group at a time. Validation only.
 
 Run from the project folder after price_model_v1.ipynb, which creates models/price_v1_fast.joblib.
-Takes about 16 minutes on an M-series Mac.
+    python price_model_v1_compare.py                  # every group (about 20 minutes on an M-series Mac)
+    python price_model_v1_compare.py all all+general  # just the groups named
 """
 import sys, time, warnings
 import numpy as np, pandas as pd, scipy.sparse as sp, lightgbm as lgb, joblib
 from sklearn.model_selection import KFold
 from sklearn.feature_selection import SelectKBest, f_regression
 from sklearn.linear_model import Ridge
-from price_features import load_frames, hand_features, PriceStats, DETECTOR_COLS, SPEC_COLS
+from price_features import load_frames, hand_features, PriceStats, DETECTOR_COLS, SPEC_COLS, GENERAL_COLS
 
 warnings.filterwarnings("ignore")
+pd.set_option("display.width", 250)
 SEED, K = 42, 20_000
+GROUPS = {"base": ([], False), "+detector": (DETECTOR_COLS, False), "+specs": (SPEC_COLS, False), "+price stats": ([], True),
+          "+general": (GENERAL_COLS, False), "all": (DETECTOR_COLS + SPEC_COLS, True), "all+general": (DETECTOR_COLS + SPEC_COLS + GENERAL_COLS, True)}
+wanted = sys.argv[1:] or list(GROUPS)
+unknown = [g for g in wanted if g not in GROUPS]
+if unknown:
+    sys.exit(f"unknown groups {unknown}; choose from {list(GROUPS)}")
+
 t0 = time.time()
 train, val, _test, _extra = load_frames()
 del _test, _extra
 y_tr, y_va = train.y.values, val.y.values
 H_tr, H_va = hand_features(train), hand_features(val)
 print(f"hand features {time.time()-t0:.0f}s", flush=True)
-print("rates on train:", H_tr[DETECTOR_COLS + ["lux_title", "gold"]].mean().round(4).to_dict(), "| storage known", round(H_tr.storage_gb.notna().mean(), 4), "| generation known", round(H_tr.generation.notna().mean(), 4), flush=True)
+rates = H_tr[DETECTOR_COLS + GENERAL_COLS[:-1] + ["lux_title", "gold"]].astype(bool).mean().round(4).to_dict()
+print("share of training listings with each flag:", rates, flush=True)
 
 ps = PriceStats()
 T_tr = ps.fit_transform(train, H_tr, y_tr)
@@ -38,13 +48,10 @@ sel = SelectKBest(f_regression, k=K).fit(X_tr, y_tr)
 A, B = sel.transform(X_tr), sel.transform(X_va)
 print(f"base ready {time.time()-t0:.0f}s", flush=True)
 
-GROUPS = {"base": ([], False), "+detector": (DETECTOR_COLS, False), "+specs": (SPEC_COLS, False),
-          "+price stats": ([], True), "all": (DETECTOR_COLS + SPEC_COLS, True)}
-
 def fit(cols, stats):
     pa, pb = [A, sp.csr_matrix(oof[:, None])], [B, sp.csr_matrix(r_va[:, None])]
     if cols:
-        # missing specs are stored as -1
+        # missing values (e.g. no storage size) are stored as -1
         pa.append(sp.csr_matrix(H_tr[cols].fillna(-1).values)); pb.append(sp.csr_matrix(H_va[cols].fillna(-1).values))
     if stats:
         pa.append(sp.csr_matrix(T_tr)); pb.append(sp.csr_matrix(T_va))
@@ -55,41 +62,40 @@ def fit(cols, stats):
     g.fit(Xa, y_tr, eval_set=[(Xb, y_va)], eval_metric="rmse", callbacks=[lgb.early_stopping(50, verbose=False)])
     return g, g.predict(Xb), g.best_iteration_, (time.time() - t) / 60
 
-pt_any = H_va[[c for c in SPEC_COLS if c.startswith("pt_")]].any(axis=1).values
-acc = H_va.acc_title.values == 1
 price = val.price.values
-el = (val.cat1 == "Electronics").values
-core = pt_any & ~acc
+cat1 = val.cat1.values
+flagged = (H_va[GENERAL_COLS[:-1]].values > 0).any(axis=1)
 preds, rows = {}, []
-for name, (cols, stats) in GROUPS.items():
+for name in wanted:
+    cols, stats = GROUPS[name]
     g, p, it, mins = fit(cols, stats)
     preds[name] = p
     q = np.expm1(p)
     def rm(mask): return float(np.sqrt(np.mean((p[mask] - y_va[mask]) ** 2)))
-    bad = (H_va.dmg_tech.values == 1) | (H_va.parts_tech.values == 1)
     rows.append({"set": name, "iter": it, "min": round(mins, 1), "RMSLE": rm(np.ones(len(p), bool)), "MAE": np.abs(q - price).mean(),
-                 "RMSLE $100+": rm(price >= 100), "elec $100+": rm(el & (price >= 100)), "tech": rm(core), "tech $100+": rm(core & (price >= 100)),
-                 "recall $100": (q[price >= 100] >= 100).mean() * 100, "precision $100": (price[q >= 100] >= 100).mean() * 100, "n pred $100+": int((q >= 100).sum()),
-                 "2x+ all": (q >= 2 * price).mean() * 100, "2x+ tech": (q[core] >= 2 * price[core]).mean() * 100, "2x+ bad": (q[bad] >= 2 * price[bad]).mean() * 100})
+                 "RMSLE <$10": rm(price < 10), "RMSLE $10-25": rm((price >= 10) & (price < 25)), "RMSLE $100+": rm(price >= 100),
+                 "RMSLE any general flag": rm(flagged), "pred/actual <$10": float(np.median(q[price < 10] / price[price < 10])),
+                 "2x+ all": (q >= 2 * price).mean() * 100})
     print(pd.DataFrame(rows).round(4).tail(1).to_string(header=len(rows) == 1), flush=True)
-    if name == "all":
+    if cols and name in ("+general", "all+general"):
         gain = g.booster_.feature_importance("gain")
-        n_extra = len(cols) + T_tr.shape[1]
-        names = cols + [f"{k}_{s}" for k in ps.keys for s in ("mean", "count")]
-        print("\nTop added features by gain share:")
-        print(pd.Series(gain[-n_extra:] / gain.sum(), index=names).sort_values(ascending=False).head(14).round(4).to_string())
-        print("Ridge feature gain share:", round(gain[K] / gain.sum(), 4))
+        added = cols + ([f"{k}_{s}" for k in ps.keys for s in ("mean", "count")] if stats else [])
+        share = pd.Series(gain[K + 1:] / gain.sum(), index=added)
+        print(f"\n{name}: gain share of the general-goods features:")
+        print(share[GENERAL_COLS].sort_values(ascending=False).round(4).to_string())
 
-print("\nFULL TABLE"); pd.set_option("display.width", 250)
+print("\nFULL TABLE")
 print(pd.DataFrame(rows).round(3).to_string())
-print("\nn: tech", int(core.sum()), "tech $100+", int((core & (price >= 100)).sum()), "bad", int(((H_va.dmg_tech.values == 1) | (H_va.parts_tech.values == 1)).sum()))
+print(f"\nn: <$10 {(price < 10).sum()}, $10-25 {((price >= 10) & (price < 25)).sum()}, $100+ {(price >= 100).sum()}, any general flag {flagged.sum()}")
 
-p = preds["all"]; q = np.expm1(p)
-print("\nCalibration of 'all' by predicted price (actual/pred median, n):")
+print("\nRMSLE by top-level category:")
+by_cat = pd.DataFrame({name: pd.Series((p - y_va) ** 2).groupby(cat1).mean() ** 0.5 for name, p in preds.items()})
+by_cat.insert(0, "n", pd.Series(cat1).value_counts())
+print(by_cat.sort_values("n", ascending=False).round(3).to_string())
+
+last = wanted[-1]
+q = np.expm1(preds[last])
+print(f"\nCalibration of '{last}' by predicted price (median actual/pred, n):")
 b = pd.cut(q, [0, 10, 25, 50, 100, 150, 250, 500, 1e9])
 print(pd.DataFrame({"a": price / q, "b": b}).groupby("b", observed=True)["a"].agg(["median", "count"]).round(2).to_string())
-print("\nNamed false bargains (price, base -> all):")
-for nm in ["David Yurman Bracelet Jewerly Pouch", "GoPro Hero 4 waterproof back piece", "Mac book case 13 inch", "iPhone 5c parts", "IPHONE5 32 gb BROKEN"]:
-    i = np.where(val.name.values == nm)[0][0]
-    print(f"  {nm}: ${price[i]:.0f} | ${np.expm1(preds['base'][i]):.0f} -> ${q[i]:.0f}")
 print(f"total {(time.time()-t0)/60:.1f} min")

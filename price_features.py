@@ -111,7 +111,30 @@ def _generation(title, kind):
     return np.nan
 
 
+# --- general goods: size, tags, materials, condition words, bundles ----------------------------
+SIZE = re.compile(r"\b(?:size|sz)\s?(?:xxs|xs|s|m|l|xl|xxl|xxxl|\d{1,2}(?:\.5)?(?:t|m)?)\b|\bos\b|\bone size\b")
+NWT = re.compile(r"\bnwt\b|\bbnwt\b|new with tags?|tags? (?:still )?attached")
+NWOT = re.compile(r"\bnwot\b|new without tags?")
+PREMIUM_MATERIAL = re.compile(r"\b(?:genuine leather|leather|cashmere|silk|merino|wool|suede|sterling|925|alpaca|mohair|linen|solid wood|hardwood)\b")
+CHEAP_MATERIAL = re.compile(r"\b(?:faux|pleather|plastic|acrylic|polyester|costume jewelry)\b")
+COND_POS = re.compile(r"\b(?:like new|excellent condition|mint condition|barely used|barely worn|worn once|never worn|never used|brand new|unopened)\b")
+COND_NEG = re.compile(r"\b(?:stains?|stained|holes?|tears?|torn|ripped|pilling|flaws?|faded|fading|scratch(?:es|ed)?|missing|worn out|heavily used)\b")
+BUNDLE = re.compile(r"\b(?:lot of|bundle|set of)\b|\b\d+\s?(?:pcs|pieces|pairs|items)\b")
+BUNDLE_QTY = re.compile(r"\b(?:lot of|set of)\s?(\d{1,3})\b|\b(\d{1,3})\s?(?:pcs|pieces|pairs|items)\b")
+
+
+def _count_unnegated(rx, text):
+    return sum(1 for m in rx.finditer(text) if not NEGATED.search(text[:m.start()]))
+
+
+def _bundle_qty(text):
+    m = BUNDLE_QTY.search(text)
+    return float(m.group(1) or m.group(2)) if m else np.nan
+
+
 DETECTOR_COLS = ["acc_title", "parts_tech", "dmg_tech"]
+# Not used by models/price_v1_full.joblib, which only reads its stored hand_cols; try them with price_model_v1_compare.py
+GENERAL_COLS = ["has_size", "nwt", "nwot", "premium_material", "cheap_material", "cond_pos", "cond_neg", "bundle", "bundle_qty"]
 SPEC_COLS = ["storage_gb", "generation", "is_pro", "is_plus", "is_air", "is_mini", "unlocked", "sealed", "lux_title", "gold",
              "authentic", "name_len", "desc_len", "rm_count"] + [f"pt_{k}" for k in PRODUCT_TYPES]
 
@@ -146,6 +169,16 @@ def hand_features(frame):
     out["rm_count"] = d.str.count(r"\[rm\]").astype(float)
     for k in PRODUCT_TYPES:
         out[f"pt_{k}"] = (pt == k).astype(float)
+
+    out["has_size"] = full.map(lambda s: bool(SIZE.search(s))).astype(float)
+    out["nwt"] = full.map(lambda s: bool(NWT.search(s))).astype(float)
+    out["nwot"] = full.map(lambda s: bool(NWOT.search(s))).astype(float)
+    out["premium_material"] = full.map(lambda s: len(PREMIUM_MATERIAL.findall(s))).astype(float)
+    out["cheap_material"] = full.map(lambda s: len(CHEAP_MATERIAL.findall(s))).astype(float)
+    out["cond_pos"] = full.map(lambda s: _count_unnegated(COND_POS, s)).astype(float)
+    out["cond_neg"] = full.map(lambda s: _count_unnegated(COND_NEG, s)).astype(float)
+    out["bundle"] = t.map(lambda s: bool(BUNDLE.search(s))).astype(float)
+    out["bundle_qty"] = t.map(_bundle_qty)
     out["_product_key"] = pt + "|" + out["generation"].fillna(-1).astype(str) + "|" + out["is_pro"].astype(int).astype(str) + "|" + out["is_plus"].astype(int).astype(str)
     return out
 
