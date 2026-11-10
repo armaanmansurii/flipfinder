@@ -216,3 +216,38 @@ time" needs real outcomes.
 - **Etsy:** not usable as is. Its API terms bar using API data for analytics or machine learning without Etsy's
   written authorization.
 - **Avoid:** scraping marketplaces whose terms forbid it, like Facebook Marketplace and Poshmark.
+
+---
+
+# API (price estimates + deal scores)
+
+A FastAPI service that wraps `models/price_v1_full.joblib`. The iOS app will call this.
+
+**Run it** (from this folder; needs the trained model in `models/`, see "Using the trained model"):
+```bash
+source .venv/bin/activate
+pip install -r api/requirements.txt
+uvicorn api.main:app --reload
+```
+Open http://127.0.0.1:8000/docs to try every endpoint in the browser.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | Model status, what it was trained on and its known limits |
+| `GET /categories?q=phones` | Category names the model knows (send one of these as `category`) |
+| `POST /price` | Listing → predicted price + 80% range + warnings (accessory, parts, damage, bundle, unknown brand/category) |
+| `POST /deal-score` | Same + `asking_price` → verdict (`great_deal` / `good_deal` / `fair` / `pricey` / `overpriced`), % vs market, estimated flip profit after fees |
+
+Example:
+```bash
+curl -X POST localhost:8000/deal-score -H 'content-type: application/json' -d '{
+  "title": "Nintendo Switch OLED", "brand": "Nintendo",
+  "category": "Electronics/Video Games & Consoles/Consoles", "condition": 2, "asking_price": 180}'
+```
+
+**Tests:** `pytest -q tests/` (10 tests against the real model, ~2 s).
+
+**Known limits:** the price model is trained on Mercari listings from ~2018, so products released later (PS5, recent iPhones)
+are priced from older look-alikes, and prices aren't inflation-adjusted. The 80% ranges are wide for electronics, which reflects
+real uncertainty from title-only listings. The Avito demand model isn't served: it learned from Russian-language ads, so it
+can't score English listings.
